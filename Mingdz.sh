@@ -17,7 +17,10 @@ cpu_count() {
 
 show_specs() {
     clear
-    echo "========== DEVICE INFO =========="
+    echo "===================================="
+    echo "          DEVICE INFORMATION"
+    echo "===================================="
+
     echo "Model       : $(getprop ro.product.model)"
     echo "Device      : $(getprop ro.product.device)"
     echo "SoC         : $(getprop ro.board.platform)"
@@ -25,22 +28,22 @@ show_specs() {
     echo "Android     : $(getprop ro.build.version.release)"
     echo "Kernel      : $(uname -r)"
     echo "Uptime      : $(uptime -p 2>/dev/null)"
-    echo
 
+    echo
     echo "========== CPU =========="
-    echo "Logical CPUs: $(cpu_count)"
-    grep -m1 "Hardware" /proc/cpuinfo 2>/dev/null
+    echo "Logical CPUs: $(getconf _NPROCESSORS_ONLN 2>/dev/null)"
     grep Cpus_allowed_list /proc/self/status
 
     for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq; do
         [ -r "$f" ] || continue
         cpu=$(echo "$f" | sed -E 's/.*cpu([0-9]+).*/\1/')
-        freq=$(cat "$f")
-        echo "CPU$cpu: $((freq / 1000)) MHz"
+        freq=$(cat "$f" 2>/dev/null)
+        [ -n "$freq" ] && echo "CPU$cpu: $((freq / 1000)) MHz"
     done
 
     echo
     echo "========== RAM =========="
+
     awk '
     /^MemTotal:/ {t=$2}
     /^MemAvailable:/ {a=$2}
@@ -54,6 +57,7 @@ show_specs() {
 
     echo
     echo "========== STORAGE =========="
+
     df -h /data 2>/dev/null | awk 'NR==2 {
         print "Total    : "$2
         print "Used     : "$3
@@ -63,6 +67,7 @@ show_specs() {
 
     echo
     echo "========== BATTERY =========="
+
     if command -v termux-battery-status >/dev/null 2>&1; then
         termux-battery-status 2>/dev/null
     else
@@ -71,23 +76,33 @@ show_specs() {
 
     echo
     echo "========== TEMPERATURE =========="
+
     found=0
+
     for f in /sys/class/thermal/thermal_zone*/temp; do
         [ -r "$f" ] || continue
+
         temp=$(cat "$f" 2>/dev/null)
-        [ -n "$temp" ] || continue
         name=$(cat "$(dirname "$f")/type" 2>/dev/null)
+
+        [ -n "$temp" ] || continue
+
         awk -v n="$name" -v t="$temp" \
-            'BEGIN {if(t>1000)t/=1000; printf "%s: %.1f C\n",n,t}'
+            'BEGIN {
+                if(t>1000)t/=1000
+                printf "%s: %.1f C\n",n,t
+            }'
+
         found=1
     done
+
     [ "$found" -eq 0 ] && echo "Unavailable"
 
     echo
     echo "========== NETWORK =========="
+
     awk '
     NR>2 && $1 !~ /lo:/ {
-        gsub(":", "", $1)
         rx += $2
         tx += $10
     }
@@ -101,104 +116,161 @@ show_specs() {
 
 benchmark() {
     clear
-    echo "========== CPU BENCHMARK =========="
-    echo "1. Single-core"
-    echo "2. Multi-core"
-    echo "3. Both"
-    echo "0. Back"
-    read -rp "Select: " mode
-    [ "$mode" = "0" ] && return
 
-    read -rp "Duration (seconds, default 15): " duration
-    duration=${duration:-15}
-
-    max=$(cpu_count)
-    read -rp "Workers (1-$max, default $max): " workers
-    workers=${workers:-$max}
-
-    if ! [[ "$duration" =~ ^[0-9]+$ ]] || [ "$duration" -lt 1 ] || [ "$duration" -gt 300 ]; then
-        echo "Invalid duration"
-        pause
-        return
-    fi
-
-    if ! [[ "$workers" =~ ^[0-9]+$ ]] || [ "$workers" -lt 1 ] || [ "$workers" -gt "$max" ]; then
-        echo "Invalid workers"
-        pause
-        return
-    fi
+    echo "===================================="
+    echo "          CPU BENCHMARK V1"
+    echo "===================================="
 
     if ! command -v python >/dev/null 2>&1; then
-        echo "Python not found. Install with: pkg install python"
+        echo "Python not found."
         pause
         return
     fi
 
-    DURATION="$duration" WORKERS="$workers" MODE="$mode" python - <<'PY'
+    read -rp "Test duration (5-30 seconds): " duration
+
+    if ! [[ "$duration" =~ ^[0-9]+$ ]]; then
+        duration=5
+    fi
+
+    if [ "$duration" -lt 5 ]; then
+        duration=5
+    elif [ "$duration" -gt 30 ]; then
+        duration=30
+    fi
+
+    echo
+    echo "Test duration: ${duration}s"
+    echo
+
+    DURATION="$duration" python - <<'PY'
 import os
+import sys
 import time
-import multiprocessing as mp
+import subprocess
+import platform
 
-duration = int(os.environ["DURATION"])
-workers = int(os.environ["WORKERS"])
-mode = os.environ["MODE"]
+MASK = (1 << 64) - 1
+DURATION = int(os.environ["DURATION"])
 
-def work(seconds, queue):
-    end = time.perf_counter() + seconds
+try:
+    CORES = len(os.sched_getaffinity(0))
+except (AttributeError, OSError):
+    CORES = os.cpu_count() or 1
+
+CORES = max(1, CORES)
+
+def format_num(n):
+    return f"{n:,}"
+
+def workload(seconds):
     x = 123456789
     count = 0
-    while time.perf_counter() < end:
-        x = (x * 1103515245 + 12345) & 0x7fffffff
-        count += 1
-    queue.put(count)
+    start = time.perf_counter()
+    end = start + seconds
 
-def run_test(n, label):
-    queue = mp.Queue()
+    while time.perf_counter() < end:
+        x = (x * 6364136223846793005 + 1442695040888963407) & MASK
+        count += 1
+
+    return count, time.perf_counter() - start
+
+def run_single():
+    print("[1] SINGLE-CORE TEST")
+    print("Running...", flush=True)
+
+    count, elapsed = workload(DURATION)
+    score = count / elapsed
+
+    print("Iterations :", format_num(count))
+    print("Time       :", f"{elapsed:.2f}s")
+    print("Speed      :", format_num(int(score)), "iter/s")
+
+    return score
+
+def run_multi():
+    print("\n[2] MULTI-CORE TEST")
+    print("Workers    :", CORES)
+    print("Running...", flush=True)
+
+    worker_code = r'''
+import time
+MASK = (1 << 64) - 1
+seconds = int(__import__("sys").argv[1])
+x = 123456789
+count = 0
+end = time.perf_counter() + seconds
+
+while time.perf_counter() < end:
+    x = (x * 6364136223846793005 + 1442695040888963407) & MASK
+    count += 1
+
+print(count)
+'''
+
     processes = []
     start = time.perf_counter()
 
-    for _ in range(n):
-        p = mp.Process(target=work, args=(duration, queue))
-        p.start()
-        processes.append(p)
+    try:
+        for _ in range(CORES):
+            p = subprocess.Popen(
+                [sys.executable, "-c", worker_code, str(DURATION)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True
+            )
+            processes.append(p)
 
-    total = 0
-    for p in processes:
-        p.join()
+        total = 0
+
+        for p in processes:
+            output, _ = p.communicate()
+
+            if p.returncode != 0 or not output.strip().isdigit():
+                raise RuntimeError("A benchmark worker failed")
+
+            total += int(output.strip())
+
+    except Exception as e:
+        for p in processes:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        print("Benchmark error:", e)
+        return None
 
     elapsed = time.perf_counter() - start
+    score = total / elapsed
 
-    while not queue.empty():
-        total += queue.get()
-
-    speed = total / elapsed if elapsed else 0
-
-    print("\n" + label)
-    print("Workers    :", n)
-    print("Iterations :", f"{total:,}")
+    print("Iterations :", format_num(total))
     print("Time       :", f"{elapsed:.2f}s")
-    print("Speed      :", f"{speed:,.0f} iter/s")
-    return speed
+    print("Speed      :", format_num(int(score)), "iter/s")
 
-single = None
-multi = None
+    return score
 
-print("Running benchmark...")
+print("====================================")
+print("       CPU BENCHMARK V1")
+print("====================================")
+print("Device       :", platform.machine())
+print("Python       :", platform.python_version())
+print("Available CPU:", CORES)
+print("Duration     :", DURATION, "seconds")
+print()
 
-if mode in ("1", "3"):
-    single = run_test(1, "SINGLE-CORE TEST")
+single_score = run_single()
+multi_score = run_multi()
 
-if mode in ("2", "3"):
-    multi = run_test(workers, "MULTI-CORE TEST")
-
-if single and multi:
-    print("\n========== RESULTS ==========")
-    print("Single-Core :", f"{single:,.0f} iter/s")
-    print("Multi-Core  :", f"{multi:,.0f} iter/s")
-    print("Multi/Single:", f"{multi/single:.2f}x")
+if multi_score is not None:
+    print("\n====================================")
+    print("           RESULTS")
+    print("====================================")
+    print("Single-Core :", f"{single_score:,.0f} iter/s")
+    print("Multi-Core  :", f"{multi_score:,.0f} iter/s")
+    print("Multi/Single:", f"{multi_score/single_score:.2f}x")
+    print("====================================")
 
 print("\nBenchmark completed.")
-print("Python benchmark, not Geekbench.")
+print("Note: Python benchmark, not Geekbench score.")
 PY
 
     pause
@@ -206,15 +278,21 @@ PY
 
 expand_cpu() {
     clear
-    echo "========== CPU EXPANSION =========="
-    echo "Current top-app CPUSET:"
-    cat /dev/cpuset/top-app/cpuset.cpus 2>/dev/null
-    echo
-    echo "Available CPUs:"
-    cat /sys/devices/system/cpu/online 2>/dev/null
-    echo
 
+    echo "===================================="
+    echo "           CPU EXPANSION"
+    echo "===================================="
+
+    echo "Current CPUSET:"
+    cat /dev/cpuset/top-app/cpuset.cpus 2>/dev/null
+
+    echo
+    echo "Online CPUs:"
+    cat /sys/devices/system/cpu/online 2>/dev/null
+
+    echo
     read -rp "Expand top-app to all online CPUs? (y/n): " confirm
+
     [ "$confirm" != "y" ] && return
 
     cpus=$(cat /sys/devices/system/cpu/online 2>/dev/null)
@@ -226,7 +304,7 @@ expand_cpu() {
     fi
 
     su -c "
-        echo '$cpus' > /dev/cpuset/top-app/cpuset.cpus
+        echo '$cpus' > /dev/cpuset/top-app/cpuset.cpus &&
         echo 'CPUSET:'
         cat /dev/cpuset/top-app/cpuset.cpus
         echo 'EFFECTIVE:'
@@ -234,7 +312,7 @@ expand_cpu() {
     "
 
     echo
-    echo "Process affinity:"
+    echo "Current process affinity:"
     grep Cpus_allowed_list /proc/self/status
 
     pause
@@ -242,14 +320,16 @@ expand_cpu() {
 
 while true; do
     clear
-    echo "================================"
-    echo "          MINGDZ TOOL"
-    echo "================================"
+
+    echo "===================================="
+    echo "              MINGDZ"
+    echo "===================================="
     echo "1. Xem thong so"
     echo "2. Test CPU"
     echo "3. Mo rong CPU"
     echo "0. Thoat"
-    echo "================================"
+    echo "===================================="
+
     read -rp "Lua chon: " choice
 
     case "$choice" in
