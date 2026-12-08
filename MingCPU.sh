@@ -64,18 +64,25 @@ deps_install() {
 deps_install
 
 IS_ROOT=0
-if command -v su >/dev/null 2>&1; then
-    if [ "$(timeout 10 su -c id -u 2>/dev/null)" = "0" ]; then IS_ROOT=1; fi
-fi
+SU=""
+for c in su /system/bin/su /system/xbin/su /sbin/su /debug_ramdisk/su /data/adb/ksu/bin/su /data/adb/ap/bin/su; do
+    if command -v "$c" >/dev/null 2>&1; then
+        if "$c" -c id 2>/dev/null | grep -q 'uid=0'; then
+            SU="$c"
+            IS_ROOT=1
+            break
+        fi
+    fi
+done
 
 rx() {
-    if [ "$IS_ROOT" = "1" ]; then su -c "$*" 2>/dev/null
+    if [ "$IS_ROOT" = "1" ]; then "$SU" -c "$*" 2>/dev/null
     else sh -c "$*" 2>/dev/null; fi
 }
 
 rop() {
     [ "$IS_ROOT" = "1" ] || return 1
-    su -c "STATE=$STATE sh $STATE/root_ops.sh $1" >/dev/null 2>&1
+    "$SU" -c "STATE=$STATE sh $STATE/root_ops.sh $1" >/dev/null 2>&1
 }
 
 cat > "$STATE/root_ops.sh" <<'ROOTOPS'
@@ -232,18 +239,19 @@ mem_avail() { awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; }
 mem_total() { awk '/MemTotal/{print int($2/1024)}' /proc/meminfo; }
 
 run_test() {
-MING_ROOT="$IS_ROOT" python3 - "$1" "$2" <<'PY'
+MING_ROOT="$IS_ROOT" MING_SU="${SU:-su}" python3 - "$1" "$2" <<'PY'
 import os, sys, time, glob, shlex, json, shutil, statistics, platform, subprocess
 import multiprocessing as mp
 
 mode = sys.argv[1]
 duration = int(sys.argv[2]) if len(sys.argv) > 2 else 10
 ROOT = os.environ.get("MING_ROOT") == "1"
+SU = os.environ.get("MING_SU", "su")
 CPU = "/sys/devices/system/cpu"
 
 def sh(cmd, timeout=20, root=True):
     if ROOT and root:
-        cmd = "su -c " + shlex.quote(cmd)
+        cmd = SU + " -c " + shlex.quote(cmd)
     try:
         return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout).stdout.strip()
     except Exception:
