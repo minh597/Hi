@@ -63,26 +63,34 @@ deps_install() {
 }
 deps_install
 
+STTY_SAVE="$(stty -g 2>/dev/null)"
+
+tty_fix() {
+    if [ -n "$STTY_SAVE" ]; then stty "$STTY_SAVE" 2>/dev/null
+    else stty sane 2>/dev/null; fi
+}
+
 IS_ROOT=0
 SU=""
 for c in su /system/bin/su /system/xbin/su /sbin/su /debug_ramdisk/su /data/adb/ksu/bin/su /data/adb/ap/bin/su; do
     if command -v "$c" >/dev/null 2>&1; then
-        if "$c" -c id 2>/dev/null | grep -q 'uid=0'; then
+        if "$c" -c id </dev/null 2>/dev/null | grep -q 'uid=0'; then
             SU="$c"
             IS_ROOT=1
             break
         fi
     fi
 done
+tty_fix
 
 rx() {
-    if [ "$IS_ROOT" = "1" ]; then "$SU" -c "$*" 2>/dev/null
+    if [ "$IS_ROOT" = "1" ]; then "$SU" -c "$*" </dev/null 2>/dev/null
     else sh -c "$*" 2>/dev/null; fi
 }
 
 rop() {
     [ "$IS_ROOT" = "1" ] || return 1
-    "$SU" -c "STATE=$STATE sh $STATE/root_ops.sh $1" >/dev/null 2>&1
+    "$SU" -c "STATE=$STATE sh $STATE/root_ops.sh $1" </dev/null >/dev/null 2>&1
 }
 
 cat > "$STATE/root_ops.sh" <<'ROOTOPS'
@@ -253,7 +261,7 @@ def sh(cmd, timeout=20, root=True):
     if ROOT and root:
         cmd = SU + " -c " + shlex.quote(cmd)
     try:
-        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout).stdout.strip()
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL).stdout.strip()
     except Exception:
         return ""
 
@@ -686,6 +694,7 @@ boost_run() {
     trap - INT TERM
     echo -e "\n${Y}Restoring...${N}"
     boost_stop
+    tty_fix
     echo -e "${G}Stopped. Everything back to stock.${N}"
 }
 
@@ -716,6 +725,7 @@ pause() { echo ""; read -rp "Press Enter to continue..."; }
 
 config_menu() {
     while true; do
+        tty_fix
         clear
         echo -e "${W}--- Configuration ---${N}"
         echo -e "[1] RAM clean every      : ${W}${RAM_INT}s${N}"
@@ -739,6 +749,7 @@ config_menu() {
 }
 
 while true; do
+    tty_fix
     clear
     echo -e "${C}========================================${N}"
     echo -e "${W}        $APP v$VERSION${N}"
