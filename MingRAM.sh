@@ -1,50 +1,38 @@
 
 #!/data/data/com.termux/files/usr/bin/bash
 
-# ==========================================
-# MING RAM CLEANER + FAST REBOOT AUTO
-# Version 3.0
-# Android / Termux / Root
-# ==========================================
+VERSION="3.1"
+SCRIPT="$0"
 
-VERSION="3.0"
-
-R='\033[0;31m'
-G='\033[0;32m'
-Y='\033[1;33m'
-C='\033[0;36m'
-W='\033[1;37m'
-N='\033[0m'
-
-# Check root
+# ---------- ROOT ----------
 check_root() {
     if ! su -c id 2>/dev/null | grep -q 'uid=0'; then
-        echo -e "${R}Root permission unavailable!${N}"
+        echo "ERROR: ROOT NOT AVAILABLE"
         exit 1
     fi
 }
 
-# RAM information
+# ---------- RAM INFO ----------
 ram_info() {
     su -c 'awk "
-    /^MemTotal:/ {total=\$2}
-    /^MemAvailable:/ {avail=\$2}
-    /^Cached:/ {cache=\$2}
+    /^MemTotal:/ {t=\$2}
+    /^MemAvailable:/ {a=\$2}
+    /^Cached:/ {c=\$2}
     END {
-        printf \"Total      : %.2f GB\n\",total/1048576
-        printf \"Available  : %.2f GB\n\",avail/1048576
-        printf \"Cached     : %.2f GB\n\",cache/1048576
+        printf \"Total      : %.2f GB\n\",t/1048576
+        printf \"Available  : %.2f GB\n\",a/1048576
+        printf \"Cached     : %.2f GB\n\",c/1048576
     }" /proc/meminfo'
 }
 
-# Clear RAM cache
+# ---------- CLEAR RAM ----------
 clear_ram() {
-    echo -e "${C}--- RAM BEFORE ---${N}"
+    echo ""
+    echo "========== BEFORE =========="
     ram_info
 
     su -c '
         sync
-
         if [ -w /proc/sys/vm/drop_caches ]; then
             echo 3 > /proc/sys/vm/drop_caches
             echo "Drop caches: OK"
@@ -54,31 +42,28 @@ clear_ram() {
 
         if [ -w /proc/sys/vm/compact_memory ]; then
             echo 1 > /proc/sys/vm/compact_memory
-            echo "Memory compact: OK"
+            echo "Compaction: OK"
         else
-            echo "Memory compact: unavailable"
+            echo "Compaction: unavailable"
         fi
     '
 
     sleep 1
 
-    echo -e "${G}--- RAM AFTER ---${N}"
+    echo ""
+    echo "========== AFTER ==========="
     ram_info
+    echo "============================"
 }
 
-# Auto clear RAM
+# ---------- AUTO CLEAR ----------
 auto_clear() {
     echo ""
-    echo -e "${W}===== AUTO RAM CLEANER =====${N}"
-    read -rp "Enter interval in seconds: " interval
+    read -rp "Interval (seconds): " interval
 
-    if ! [[ "$interval" =~ ^[0-9]+$ ]]; then
-        echo -e "${R}Invalid interval!${N}"
-        return
-    fi
-
-    if (( interval < 10 || interval > 86400 )); then
-        echo -e "${R}Enter between 10 and 86400 seconds.${N}"
+    if ! [[ "$interval" =~ ^[0-9]+$ ]] ||
+       (( interval < 10 || interval > 86400 )); then
+        echo "Invalid interval! Use 10-86400."
         return
     fi
 
@@ -86,72 +71,87 @@ auto_clear() {
     start=$(date +%s)
 
     echo ""
-    echo -e "${G}AUTO CLEAN STARTED${N}"
-    echo "Interval: $interval seconds"
+    echo "AUTO CLEAR STARTED"
+    echo "Interval: ${interval}s"
     echo "Press CTRL+C to stop."
 
     while true; do
-        count=$((count + 1))
-        now=$(date +%s)
-        elapsed=$((now - start))
+        count=$((count+1))
 
         echo ""
-        echo -e "${C}================================${N}"
-        echo -e "${W}RAM CLEAN #$count${N}"
-        echo "Runtime: ${elapsed}s"
-        echo "Time: $(date '+%H:%M:%S')"
-        echo -e "${C}================================${N}"
+        echo "--------------------------------"
+        echo "CLEAN #$count | $(date '+%H:%M:%S')"
+        echo "Runtime: $(($(date +%s)-start)) seconds"
+        echo "--------------------------------"
 
         clear_ram
-
-        echo ""
-        echo -e "${Y}Next clean in ${interval}s${N}"
-
         sleep "$interval"
     done
 }
 
-# Fast reboot
+# ---------- REBOOT ----------
 fast_reboot() {
     echo ""
-    echo -e "${Y}WARNING: Device will restart!${N}"
-    read -rp "Confirm? (y/N): " confirm
+    echo "WARNING: Android will reboot."
+    read -rp "Confirm (y/N): " answer
 
-    if [[ "$confirm" == "y" || "$confirm" == "Y" ]]; then
-        su -c reboot
-    else
-        echo "Cancelled."
-    fi
+    case "$answer" in
+        y|Y) su -c reboot ;;
+        *) echo "Cancelled." ;;
+    esac
 }
 
-# Main menu
+# ---------- MENU ----------
+menu() {
+    while true; do
+        clear
+
+        echo "================================"
+        echo "       MING RAM CLEANER"
+        echo "             v$VERSION"
+        echo "================================"
+        echo ""
+        echo "  [1] Clear RAM once"
+        echo ""
+        echo "  [2] Auto Clear RAM"
+        echo ""
+        echo "  [3] RAM Information"
+        echo ""
+        echo "  [4] Fast Reboot"
+        echo ""
+        echo "  [0] Exit"
+        echo ""
+        echo "================================"
+
+        read -rp "Select option: " choice
+
+        case "$choice" in
+            1)
+                clear_ram
+                ;;
+            2)
+                auto_clear
+                ;;
+            3)
+                echo ""
+                ram_info
+                ;;
+            4)
+                fast_reboot
+                ;;
+            0)
+                echo "Goodbye!"
+                exit 0
+                ;;
+            *)
+                echo "Invalid option!"
+                ;;
+        esac
+
+        echo ""
+        read -rp "Press ENTER to return to menu..."
+    done
+}
+
 check_root
-
-while true; do
-    clear
-
-    echo -e "${C}======================================${N}"
-    echo -e "${W}       MING RAM CLEANER v$VERSION${N}"
-    echo -e "${C}======================================${N}"
-    echo ""
-    echo -e "${G}[1]${N} Clear RAM once"
-    echo -e "${G}[2]${N} Auto Clear RAM (X seconds)"
-    echo -e "${G}[3]${N} RAM Information"
-    echo -e "${G}[4]${N} Fast Reboot"
-    echo -e "${G}[0]${N} Exit"
-    echo ""
-
-    read -rp "Select: " choice
-
-    case "$choice" in
-        1) clear_ram ;;
-        2) auto_clear ;;
-        3) ram_info ;;
-        4) fast_reboot ;;
-        0) exit 0 ;;
-        *) echo "Invalid option!" ;;
-    esac
-
-    echo ""
-    read -rp "Press Enter to continue..."
-done
+menu
