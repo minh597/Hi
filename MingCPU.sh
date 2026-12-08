@@ -211,6 +211,23 @@ cur_mhz() {
     rx 'cat /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq' | awk '{s+=$1;n++}END{if(n)printf "%d",s/n/1000}'
 }
 
+ram_info() {
+    awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{if(t>0)printf "%d %d %d",(t-a)*100/t,(t-a)/1024,t/1024}' /proc/meminfo
+}
+
+PREV_T=""; PREV_I=""; CPU_PCT="-"
+
+cpu_sample() {
+    local line total idle
+    line="$(rx "head -n 1 /proc/stat")"
+    read -r total idle <<< "$(echo "$line" | awk '{t=0;for(i=2;i<=9;i++)t+=$i;print t,$5+$6}')"
+    CPU_PCT="-"
+    if [ -n "$PREV_T" ] && [ "${total:-0}" -gt 0 ] 2>/dev/null; then
+        CPU_PCT="$(awk -v t="$total" -v i="$idle" -v pt="$PREV_T" -v pi="$PREV_I" 'BEGIN{d=t-pt; if(d>0)printf "%d",(1-(i-pi)/d)*100; else printf "-"}')"
+    fi
+    PREV_T="$total"; PREV_I="$idle"
+}
+
 mem_avail() { awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; }
 mem_total() { awk '/MemTotal/{print int($2/1024)}' /proc/meminfo; }
 
@@ -629,14 +646,16 @@ boost_run() {
         echo -e "${Y}No root: only wake-lock. Boost needs root.${N}"
     fi
     echo -e "RAM clean   : ${G}every ${RAM_INT}s (apps are never closed)${N}"
-    echo -e "Safety      : restore at ${CPU_LIMIT} C"
+    echo -e "Status       : every 15s | restore at ${CPU_LIMIT} C"
     echo -e "${W}Press Ctrl+C to stop and restore.${N}\n"
 
     CLEANS=0; LAST_FREED=0; STOP=0
     boost_apply
     ram_clean
     trap 'STOP=1' INT TERM
-    local t=0 start=$SECONDS el soc
+    local t=0 start=$SECONDS el soc rp ru rt
+    PREV_T=""
+    cpu_sample
     while [ "$STOP" = "0" ]; do
         sleep 1
         t=$((t+1))
@@ -647,9 +666,13 @@ boost_run() {
                 echo -e "\n${R}Too hot (${soc} C). Restoring.${N}"
                 break
             fi
+        fi
+        if [ $((t % 15)) -eq 0 ]; then
+            cpu_sample
+            read -r rp ru rt <<< "$(ram_info)"
             el=$((SECONDS-start))
-            printf "\r${G}%02d:%02d:%02d${N} | CPU %sMHz | %sC | RAM %sMB free | cleaned x%s (+%sMB)   " \
-                $((el/3600)) $((el%3600/60)) $((el%60)) "$(cur_mhz)" "${soc:--}" "$(mem_avail)" "$CLEANS" "$LAST_FREED"
+            printf "${G}%02d:%02d:%02d${N} CPU %s%% %sMHz | %sC | RAM %s%% (%s/%sMB) | clean x%s\n" \
+                $((el/3600)) $((el%3600/60)) $((el%60)) "$CPU_PCT" "$(cur_mhz)" "${soc:--}" "$rp" "$ru" "$rt" "$CLEANS"
         fi
     done
     trap - INT TERM
