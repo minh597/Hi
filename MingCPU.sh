@@ -72,9 +72,10 @@ tty_fix() {
 
 IS_ROOT=0
 SU=""
+SU_ENV="export PATH=\$PATH:/data/data/com.termux/files/usr/bin && export TERM=xterm-256color"
 for c in su /system/bin/su /system/xbin/su /sbin/su /debug_ramdisk/su /data/adb/ksu/bin/su /data/adb/ap/bin/su; do
     if command -v "$c" >/dev/null 2>&1; then
-        if "$c" -c id </dev/null 2>/dev/null | grep -q 'uid=0'; then
+        if "$c" -c id </dev/null 2>/dev/null | grep -q 'uid=0(root)'; then
             SU="$c"
             IS_ROOT=1
             break
@@ -84,13 +85,13 @@ done
 tty_fix
 
 rx() {
-    if [ "$IS_ROOT" = "1" ]; then "$SU" -c "$*" </dev/null 2>/dev/null
+    if [ "$IS_ROOT" = "1" ]; then "$SU" -c "$SU_ENV && $*" </dev/null 2>/dev/null
     else sh -c "$*" 2>/dev/null; fi
 }
 
 rop() {
     [ "$IS_ROOT" = "1" ] || return 1
-    "$SU" -c "STATE=$STATE sh $STATE/root_ops.sh $1" </dev/null >/dev/null 2>&1
+    "$SU" -c "$SU_ENV && STATE=$STATE sh $STATE/root_ops.sh $1" </dev/null >/dev/null 2>&1
 }
 
 cat > "$STATE/root_ops.sh" <<'ROOTOPS'
@@ -259,7 +260,7 @@ CPU = "/sys/devices/system/cpu"
 
 def sh(cmd, timeout=20, root=True):
     if ROOT and root:
-        cmd = SU + " -c " + shlex.quote(cmd)
+        cmd = SU + " -c " + shlex.quote("export PATH=$PATH:/data/data/com.termux/files/usr/bin; export TERM=xterm-256color; " + cmd)
     try:
         return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL).stdout.strip()
     except Exception:
